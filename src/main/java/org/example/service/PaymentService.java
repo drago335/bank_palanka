@@ -1,10 +1,15 @@
 package org.example.service;
 
+import org.example.dto.request.TransferRequest;
+import org.example.dto.response.TransactionResponse;
+import org.example.exception.AccountNotFoundException;
 import org.example.exception.InsufficientFundsException;
 import org.example.exception.UserNotFoundException;
+import org.example.model.BankAccount;
 import org.example.model.PaymentTransaction;
 import org.example.model.TransactionStatus;
 import org.example.model.User;
+import org.example.repository.BankAccountRepository;
 import org.example.repository.PaymentTransactionRepository;
 import org.example.repository.UserRepository;
 import org.springframework.stereotype.Service;
@@ -12,57 +17,95 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Service
 public class PaymentService {
 
-    private final UserRepository userRepository;
+    private final BankAccountRepository accountRepository;
     private final PaymentTransactionRepository transactionRepository;
     private final TransactionAuditService auditService;
+    private final CurrencyExchangeService exchangeService;
 
-    public PaymentService(UserRepository userRepository,PaymentTransactionRepository transactionRepository,TransactionAuditService auditService){
-        this.userRepository = userRepository;
+    public PaymentService(
+            BankAccountRepository accountRepository,
+            PaymentTransactionRepository transactionRepository,
+            TransactionAuditService auditService,
+            CurrencyExchangeService exchangeService) {
+        this.accountRepository = accountRepository;
         this.transactionRepository = transactionRepository;
         this.auditService = auditService;
+        this.exchangeService = exchangeService;
     }
 
     @Transactional
-    public PaymentTransaction transferMoney(Long senderId, Long recipientId, BigDecimal amount){
-        if(senderId == null || recipientId == null){
-            throw new IllegalArgumentException("Идентификаторитена подателя и получателя са задължителни.");
-        }
-        if(senderId.equals(recipientId)){
-            throw new IllegalArgumentException("Не можете да завършите превод към собствения си акаунт.");
-        }
-        if(amount == null || amount.compareTo(BigDecimal.ZERO) <= 0){
-            throw new IllegalArgumentException("Сумата за превод трябва да бъде по-голяма от нула!");
+    public TransactionResponse transferMoney(TransferRequest request){
+        String senderIban = request.senderIban().trim().toUpperCase();
+        String recipientIban = request.recipientIban().trim().toUpperCase();
+        BigDecimal amount = request.amount();
+
+        if(senderIban.equals(recipientIban)){
+            throw new IllegalArgumentException("Не можете да извършите превод към същата банкова сметка.");
         }
 
-        Long firstLockId = Math.min(senderId, recipientId);
-        Long secondLockId =Math.max(senderId, recipientId);
+        String firstIban = senderIban.compareTo(recipientIban) < 0 ? senderIban : recipientIban;
+        String secondIban = senderIban.compareTo(recipientIban) <0 ? recipientIban : senderIban;
 
-        User firstUser = userRepository.findByIdWithLock(firstLockId)
-                .orElseThrow(() -> new UserNotFoundException("Потребител с ID: " + firstLockId + "не беше намерен."));
-        User secondUser = userRepository.findByIdWithLock(secondLockId)
-                .orElseThrow(() -> new UserNotFoundException("Потребител с ID: " + secondLockId + "не беше намерен."));
+        BankAccount firstAccount = accountRepository.findByIbanWithLock(firstIban)
+                .orElseThrow(() -> new AccountNotFoundException("Банковата сметка с IBAN " +  firstIban + " не беше намерена."));
+        BankAccount secondAccount = accountRepository.findByIbanWithLock(secondIban)
+                .orElseThrow(() -> new AccountNotFoundException("Банковата сметка с IBAN " + secondIban + " не беше намерена."));
 
-        User sender = senderId.equals(firstLockId) ? firstUser : secondUser;
-        User recipient = recipientId.equals(firstLockId) ? firstUser : secondUser;
+        BankAccount senderAccount = senderIban.equals(firstIban) ? firstAccount : secondAccount;
+        BankAccount recipientAccount = recipientIban.equals(firstIban) ? firstAccount : secondAccount;
 
-        if(sender. getBalance().compareTo(amount) < 0){
-            String errorMsg = "Недостатъчна наличност. Текущ баланс: " + sender.getBalance() + ", искана сума: " + amount;
-            auditService.logFailedTransaction(senderId, recipientId, amount, errorMsg);
+        if (senderAccount.getBalance().compareTo(amount) < 0){
+            String errorMsg = "Недостатъчна наличност по сметка " + secondIban + ". Наличен баланс: " +
+                    senderAccount.getBalance() + " " + senderAccount.getCurrency();
+            auditService.logFailedTransaction(
+                    senderIban,
+                    recipientIban,
+                    amount,
+                    secondAccount.getCurrency(),
+                    request.description(),
+                    errorMsg
+            );
             throw new InsufficientFundsException(errorMsg);
         }
 
-        sender.setBalance(sender.getBalance().subtract(amount));
-        recipient.setBalance(recipient.getBalance().add(amount));
+        BigDecimal amountToCredit = exchangeService.convert(
+                amount,
+                senderAccount.getCurrency(),
+                recipientAccount.getCurrency()
+        );
 
-        userRepository.save(sender);
-        userRepository.save(recipient);
+        senderAccount.setBalance(senderAccount.getBalance().subtract(amount));
+        recipientAccount.setBalance(recipientAccount.getBalance().add(amountToCredit));
 
-        PaymentTransaction transaction = new PaymentTransaction(senderId,recipientId,amount,TransactionStatus.SUCCESS);
+        accountRepository.save(senderAccount);
+        accountRepository.save(recipientAccount);
 
-        return transactionRepository.save(transaction);
+        PaymentTransaction transaction = new PaymentTransaction(
+                senderIban,
+                recipientIban,
+                amount,
+                senderAccount.getCurrency(),
+                request.description(),
+                TransactionStatus.SUCCESS
+        );
+
+        PaymentTransaction savedTransaction = transactionRepository.save(transaction);
+        return TransactionResponse.fromEntity(savedTransaction);
+    }
+
+    @Transactional(readOnly = true)
+    public List<TransactionResponse> getTransactionHistory(String iban){
+        String normalizedIban = iban.trim().toUpperCase();
+        if(!accountRepository.existsByIban(normalizedIban)){
+            throw new AccountNotFoundException("Банкова сметка с IBAN " + normalizedIban + " не беше намерена.");
+        }
+        return transactionRepository.findAllBySenderIbanOrRecipientIbanOrderByTimestampDesc(normalizedIban, normalizedIban).stream()
+                .map(TransactionResponse::fromEntity)
+                .toList();
     }
 }

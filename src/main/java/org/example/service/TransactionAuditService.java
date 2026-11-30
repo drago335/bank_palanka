@@ -1,5 +1,6 @@
 package org.example.service;
 
+import org.example.model.Currency;
 import org.example.model.PaymentTransaction;
 import org.example.model.TransactionStatus;
 import org.example.repository.PaymentTransactionRepository;
@@ -18,11 +19,19 @@ public class TransactionAuditService {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void logFailedTransaction(Long senderId, Long recipientId, BigDecimal amount, String errorMessage){
+    public void logFailedTransaction(
+            String senderIban,
+            String recipientIban,
+            BigDecimal amount,
+            Currency currency,
+            String description,
+            String errorMessage) {
         PaymentTransaction failedTransaction = new PaymentTransaction(
-                senderId,
-                recipientId,
+                senderIban,
+                recipientIban,
                 amount,
+                currency,
+                description,
                 TransactionStatus.FAILED
         );
         failedTransaction.setErrorMessage(errorMessage);

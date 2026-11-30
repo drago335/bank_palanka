@@ -1,10 +1,12 @@
 package org.example.service;
 
+import org.example.dto.request.TransferRequest;
+import org.example.dto.response.TransactionResponse;
+import org.example.exception.AccountNotFoundException;
 import org.example.exception.InsufficientFundsException;
 import org.example.exception.UserNotFoundException;
-import org.example.model.PaymentTransaction;
-import org.example.model.TransactionStatus;
-import org.example.model.User;
+import org.example.model.*;
+import org.example.repository.BankAccountRepository;
 import org.example.repository.PaymentTransactionRepository;
 import org.example.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,7 +26,7 @@ import static org.mockito.Mockito.*;
 public class PaymentServiceTest {
 
     @Mock
-    private UserRepository userRepository;
+    private BankAccountRepository accountRepository;
 
     @Mock
     private PaymentTransactionRepository transactionRepository;
@@ -32,99 +34,134 @@ public class PaymentServiceTest {
     @Mock
     private TransactionAuditService auditService;
 
+    @Mock
+    private CurrencyExchangeService exchangeService;
+
     @InjectMocks
     private PaymentService paymentService;
 
-    private User sender;
-    private User receiver;
+    private static final String SENDER_IBAN = "BG80PLNK99991111111111";
+    private static final String RECIPIENT_IBAN = "BG80PLNK99992222222222";
+
+    private BankAccount senderAccount;
+    private BankAccount recipientAccount;
 
     @BeforeEach
-    void setUp(){
-        sender = new User("ivan_ivanov", "ivan@example.com");
-        sender.setId(1L);
-        sender.setBalance(new BigDecimal("500.00"));
+    void setUp() {
+        User ivan = new User("ivan_ivanov", "Иван Иванов", "ivan@example.com");
+        ivan.setId(1L);
+        senderAccount = new BankAccount(SENDER_IBAN, Currency.BGN, ivan);
+        senderAccount.setId(10L);
+        senderAccount.setBalance(new BigDecimal("1000.00"));
 
-        receiver = new User("maria_petrova", "maria@example.com");
-        receiver.setId(2L);
-        receiver.setBalance(new BigDecimal("200.00"));
+        User maria = new User("maria_petrova", "Мария Петрова", "maria@example.com");
+        maria.setId(2L);
+        recipientAccount = new BankAccount(RECIPIENT_IBAN, Currency.BGN, maria);
+        recipientAccount.setId(20L);
+        recipientAccount.setBalance(new BigDecimal("300.00"));
     }
 
     @Test
-    void testSuccessfulTransfer(){
-        BigDecimal transferAmount = new BigDecimal("100.00");
+    void testSuccessfulSameCurrencyTransfer() {
+        BigDecimal transferAmount = new BigDecimal("250.00");
+        TransferRequest request = new TransferRequest(SENDER_IBAN, RECIPIENT_IBAN, transferAmount, "Наем");
 
-        when(userRepository.findByIdWithLock(1L)).thenReturn(Optional.of(sender));
-        when(userRepository.findByIdWithLock(2L)).thenReturn(Optional.of(receiver));
+        when(accountRepository.findByIbanWithLock(SENDER_IBAN)).thenReturn(Optional.of(senderAccount));
+        when(accountRepository.findByIbanWithLock(RECIPIENT_IBAN)).thenReturn(Optional.of(recipientAccount));
+        when(exchangeService.convert(transferAmount, Currency.BGN, Currency.BGN)).thenReturn(transferAmount);
         when(transactionRepository.save(any(PaymentTransaction.class)))
-                .thenAnswer(invocationOnMock -> invocationOnMock.getArgument(0));
-        PaymentTransaction result = paymentService.transferMoney(1L,2L, transferAmount);
+                .thenAnswer(invocation -> invocation.getArgument(0));
 
-        assertNotNull(result);
-        assertEquals(TransactionStatus.SUCCESS, result.getStatus());
-        assertEquals(new BigDecimal("400.00"), sender.getBalance());
-        assertEquals(new BigDecimal("300.00"), receiver.getBalance());
+        TransactionResponse response = paymentService.transferMoney(request);
 
-        verify(userRepository, times(1)).save(sender);
-        verify(userRepository, times(1)).save(receiver);
+        assertNotNull(response);
+        assertEquals(TransactionStatus.SUCCESS, response.status());
+        assertEquals(SENDER_IBAN, response.senderIban());
+        assertEquals(RECIPIENT_IBAN, response.recipientIban());
+        assertEquals(new BigDecimal("750.00"), senderAccount.getBalance());
+        assertEquals(new BigDecimal("550.00"), recipientAccount.getBalance());
+
+        verify(accountRepository, times(1)).save(senderAccount);
+        verify(accountRepository, times(1)).save(recipientAccount);
         verify(transactionRepository, times(1)).save(any(PaymentTransaction.class));
         verifyNoInteractions(auditService);
     }
 
     @Test
+    void testSuccessfulCrossCurrencyTransfer() {
+        recipientAccount.setCurrency(Currency.EUR);
+        BigDecimal transferAmount = new BigDecimal("195.58");
+        BigDecimal convertedAmount = new BigDecimal("100.00");
+        TransferRequest request = new TransferRequest(SENDER_IBAN, RECIPIENT_IBAN, transferAmount, "Превод в евро");
+
+        when(accountRepository.findByIbanWithLock(SENDER_IBAN)).thenReturn(Optional.of(senderAccount));
+        when(accountRepository.findByIbanWithLock(RECIPIENT_IBAN)).thenReturn(Optional.of(recipientAccount));
+        when(exchangeService.convert(transferAmount, Currency.BGN, Currency.EUR)).thenReturn(convertedAmount);
+        when(transactionRepository.save(any(PaymentTransaction.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TransactionResponse response = paymentService.transferMoney(request);
+
+        assertNotNull(response);
+        assertEquals(TransactionStatus.SUCCESS, response.status());
+        assertEquals(Currency.BGN, response.currency());
+        assertEquals(new BigDecimal("804.42"), senderAccount.getBalance());
+        assertEquals(new BigDecimal("400.00"), recipientAccount.getBalance());
+    }
+
+    @Test
     void testTransferThrowsExceptionWhenInsufficientFunds() {
-        BigDecimal transferAmount = new BigDecimal("600.00");
+        BigDecimal transferAmount = new BigDecimal("1500.00");
+        TransferRequest request = new TransferRequest(SENDER_IBAN, RECIPIENT_IBAN, transferAmount, "Голяма покупка");
 
-        when(userRepository.findByIdWithLock(1L)).thenReturn(Optional.of(sender));
-        when(userRepository.findByIdWithLock(2L)).thenReturn(Optional.of(receiver));
+        when(accountRepository.findByIbanWithLock(SENDER_IBAN)).thenReturn(Optional.of(senderAccount));
+        when(accountRepository.findByIbanWithLock(RECIPIENT_IBAN)).thenReturn(Optional.of(recipientAccount));
 
-        InsufficientFundsException exception = assertThrows(
+        assertThrows(
                 InsufficientFundsException.class,
-                () -> paymentService.transferMoney(1L, 2L, transferAmount)
+                () -> paymentService.transferMoney(request)
         );
-        assertNotNull(exception.getMessage());
-        assertEquals(new BigDecimal("500.00"),sender.getBalance());
-        assertEquals(new BigDecimal("200.00"), receiver.getBalance());
 
-        verify(auditService, times(1)).logFailedTransaction(eq(1L),eq(2L),eq(transferAmount), anyString());
-        verify(userRepository, never()).save(any());
+        assertEquals(new BigDecimal("1000.00"), senderAccount.getBalance());
+        assertEquals(new BigDecimal("300.00"), recipientAccount.getBalance());
+
+        verify(auditService, times(1)).logFailedTransaction(
+                eq(SENDER_IBAN),
+                eq(RECIPIENT_IBAN),
+                eq(transferAmount),
+                eq(Currency.BGN),
+                eq("Голяма покупка"),
+                anyString()
+        );
+        verify(accountRepository, never()).save(any());
         verify(transactionRepository, never()).save(any());
     }
 
     @Test
-    void testTransferThrowsExceptionWhenUserNotFound() {
-        when(userRepository.findByIdWithLock(1L)).thenReturn(Optional.of(sender));
-        when(userRepository.findByIdWithLock(2L)).thenReturn(Optional.empty());
+    void testTransferThrowsExceptionWhenAccountNotFound() {
+        TransferRequest request = new TransferRequest(SENDER_IBAN, RECIPIENT_IBAN, new BigDecimal("100.00"), "Тест");
+
+        when(accountRepository.findByIbanWithLock(SENDER_IBAN)).thenReturn(Optional.of(senderAccount));
+        when(accountRepository.findByIbanWithLock(RECIPIENT_IBAN)).thenReturn(Optional.empty());
 
         assertThrows(
-                UserNotFoundException.class,
-                () ->paymentService.transferMoney(1L,2L,new BigDecimal("50.00"))
+                AccountNotFoundException.class,
+                () -> paymentService.transferMoney(request)
         );
 
-        verify(userRepository, never()).save(any());
+        verify(accountRepository, never()).save(any());
     }
 
     @Test
-    void testTransferThrowsExceptionWhenSameAccount() {
+    void testTransferThrowsExceptionWhenSameIban() {
+        TransferRequest request = new TransferRequest(SENDER_IBAN, SENDER_IBAN, new BigDecimal("100.00"), "Към себе си");
+
         assertThrows(
                 IllegalArgumentException.class,
-                () -> paymentService.transferMoney(1L, 1L, new BigDecimal("50.00"))
+                () -> paymentService.transferMoney(request)
         );
 
-        verifyNoInteractions(userRepository, transactionRepository, auditService);
+        verifyNoInteractions(accountRepository, transactionRepository, auditService, exchangeService);
     }
 
-    @Test
-    void testTransferThrowsExceptionWhenAmountIsNegativeOrZero() {
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> paymentService.transferMoney(1L, 2L, BigDecimal.ZERO)
-        );
-
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> paymentService.transferMoney(1L, 2L, new BigDecimal("-10.00"))
-        );
-
-        verifyNoInteractions(userRepository, transactionRepository, auditService);
-    }
 }

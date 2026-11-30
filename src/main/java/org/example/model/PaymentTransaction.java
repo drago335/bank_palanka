@@ -2,7 +2,7 @@ package org.example.model;
 
 
 import jakarta.persistence.*;
-import org.springframework.transaction.annotation.Transactional;
+import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -11,21 +11,26 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "payment_transaction")
 public class PaymentTransaction {
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false)
-    private Long senderId;
+    @Column(nullable = false,length = 22)
+    private String senderIban;
 
-    @Column(nullable = false)
-    private Long recipientId;
+    @Column(nullable = false, length = 22)
+    private String recipientIban;
 
-    @Column(nullable = false)
+    @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal amount;
 
-    @Column(nullable = false)
-    private String recipient;
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length =3)
+    private Currency currency;
+
+    @Column(length = 255)
+    private String description;
 
     @Column(nullable = false)
     private LocalDateTime timestamp;
@@ -36,13 +41,14 @@ public class PaymentTransaction {
 
     private String errorMessage;
 
-    public PaymentTransaction(){
-    }
+    public PaymentTransaction() {}
 
-    public PaymentTransaction(Long senderId, Long recipientId, BigDecimal amount,TransactionStatus status ) {
-        this.senderId = senderId;
-        this.recipientId = recipientId;
+    public PaymentTransaction(String senderIban, String recipientIban, BigDecimal amount, Currency currency, String description, TransactionStatus status) {
+        this.senderIban = senderIban;
+        this.recipientIban = recipientIban;
         this.amount = amount;
+        this.currency = currency;
+        this.description = description;
         this.status = status;
         this.timestamp = LocalDateTime.now();
     }
@@ -53,6 +59,7 @@ public class PaymentTransaction {
             this.timestamp = LocalDateTime.now();
         }
     }
+
     public Long getId() {
         return id;
     }
@@ -61,20 +68,20 @@ public class PaymentTransaction {
         this.id = id;
     }
 
-    public Long getSenderId() {
-        return senderId;
+    public String getSenderIban() {
+        return senderIban;
     }
 
-    public void setSenderId(Long senderId) {
-        this.senderId = senderId;
+    public void setSenderIban(String senderIban) {
+        this.senderIban = senderIban;
     }
 
-    public Long getRecipientId() {
-        return recipientId;
+    public String getRecipientIban() {
+        return recipientIban;
     }
 
-    public void setRecipientId(Long recipientId) {
-        this.recipientId = recipientId;
+    public void setRecipientIban(String recipientIban) {
+        this.recipientIban = recipientIban;
     }
 
     public BigDecimal getAmount() {
@@ -85,12 +92,12 @@ public class PaymentTransaction {
         this.amount = amount;
     }
 
-    public String getRecipient() {
-        return recipient;
+    public Currency getCurrency() {
+        return currency;
     }
 
-    public void setRecipient(String recipient) {
-        this.recipient = recipient;
+    public void setCurrency(Currency currency) {
+        this.currency = currency;
     }
 
     public LocalDateTime getTimestamp() {
@@ -99,6 +106,14 @@ public class PaymentTransaction {
 
     public void setTimestamp(LocalDateTime timestamp) {
         this.timestamp = timestamp;
+    }
+
+    public String getDescription() {
+        return description;
+    }
+
+    public void setDescription(String description) {
+        this.description = description;
     }
 
     public TransactionStatus getStatus() {
