@@ -1,5 +1,10 @@
 package org.example.service;
 
+import org.example.dto.request.CreateAccountRequest;
+import org.example.dto.request.CreateUserRequest;
+import org.example.dto.response.AccountResponse;
+import org.example.dto.response.UserResponse;
+import org.example.model.Currency;
 import org.example.model.PaymentTransaction;
 import org.example.model.User;
 import org.example.repository.PaymentTransactionRepository;
@@ -11,27 +16,39 @@ import java.math.BigDecimal;
 
 @Component
 public class DatabaseTestRunner implements CommandLineRunner {
-    private final UserRepository userRepository;
 
-    public DatabaseTestRunner(UserRepository userRepository){
+    private final UserRepository userRepository;
+    private final UserService userService;
+    private final AccountService accountService;
+
+    public DatabaseTestRunner(UserRepository userRepository, UserService userService, AccountService accountService) {
         this.userRepository = userRepository;
+        this.userService = userService;
+        this.accountService = accountService;
     }
 
     @Override
     public void run(String... args) {
         if(userRepository.count() == 0){
-            User user1 = new User("ivan_ivanov","ivan@example.com");
-            user1.setBalance(new BigDecimal("1000.00"));
+            UserResponse ivan = userService.createUser(
+                    new CreateUserRequest("ivan_ivanov", "Иван Иванов", "ivan@example.com")
+            );
+            UserResponse maria = userService.createUser(
+                    new CreateUserRequest("maria_petrova", "Мария Петрова", "maria@example.com")
+            );
 
-            User user2 = new User("maria_petrova","maria@example.com");
-            user2.setBalance(new BigDecimal("500.00"));
+            AccountResponse ivanBgn = accountService.createAccount(
+                    new CreateAccountRequest(ivan.id(), Currency.BGN, new BigDecimal("1000.00"))
+            );
+            AccountResponse mariaEur = accountService.createAccount(
+                    new CreateAccountRequest(maria.id(), Currency.EUR, new BigDecimal("500.00"))
+            );
 
-            userRepository.save(user1);
-            userRepository.save(user2);
-
-            System.out.println("--- Created test users: ivan_ivanov(1000.00) and maria_petrova(500.00) ---");
+            System.out.println("==================================================================");
+            System.out.println("Palanka Bank Seed Data:");
+            System.out.println("Иван Иванов(BGN): " + ivanBgn.iban() + " | Баланс: " + ivanBgn.balance() + " BGN");
+            System.out.println("Мария Петрова (EUR): " + mariaEur.iban() + " | Баланс: " + mariaEur.balance() + "EUR");
+            System.out.println("==================================================================");
         }
     }
-
-
 }
