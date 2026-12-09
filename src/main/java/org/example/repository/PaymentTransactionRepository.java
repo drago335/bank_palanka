@@ -1,6 +1,7 @@
 package org.example.repository;
 
 import org.example.model.PaymentTransaction;
+import org.example.model.TransactionStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -14,4 +15,8 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
             String senderIban,
             String recipientIban
     );
+
+    List<PaymentTransaction> findAllByStatusOrderByTimestampDesc(TransactionStatus status);
+
+    List<PaymentTransaction> findAllByOrderByTimestampDesc();
 }
