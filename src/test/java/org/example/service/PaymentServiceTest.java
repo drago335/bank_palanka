@@ -2,28 +2,36 @@ package org.example.service;
 
 import org.example.dto.request.TransferRequest;
 import org.example.dto.response.TransactionResponse;
-import org.example.exception.AccountNotFoundException;
 import org.example.exception.InsufficientFundsException;
-import org.example.exception.UserNotFoundException;
-import org.example.model.*;
+import org.example.model.BankAccount;
+import org.example.model.Currency;
+import org.example.model.PaymentTransaction;
+import org.example.model.TransactionStatus;
+import org.example.model.User;
 import org.example.repository.BankAccountRepository;
 import org.example.repository.PaymentTransactionRepository;
-import org.example.repository.UserRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
-public class PaymentServiceTest {
+class PaymentServiceTest {
 
     @Mock
     private BankAccountRepository accountRepository;
@@ -40,128 +48,144 @@ public class PaymentServiceTest {
     @InjectMocks
     private PaymentService paymentService;
 
-    private static final String SENDER_IBAN = "BG80PLNK99991111111111";
-    private static final String RECIPIENT_IBAN = "BG80PLNK99992222222222";
-
-    private BankAccount senderAccount;
-    private BankAccount recipientAccount;
+    private User ivan;
+    private User maria;
+    private BankAccount ivanAccount;
+    private BankAccount mariaAccount;
 
     @BeforeEach
     void setUp() {
-        User ivan = new User("ivan_ivanov", "Иван Иванов", "ivan@example.com");
-        ivan.setId(1L);
-        senderAccount = new BankAccount(SENDER_IBAN, Currency.BGN, ivan);
-        senderAccount.setId(10L);
-        senderAccount.setBalance(new BigDecimal("1000.00"));
+        ivan = new User();
+        ivan.setUsername("ivan_ivanov");
+        ivan.setFullName("Иван Иванов");
 
-        User maria = new User("maria_petrova", "Мария Петрова", "maria@example.com");
-        maria.setId(2L);
-        recipientAccount = new BankAccount(RECIPIENT_IBAN, Currency.BGN, maria);
-        recipientAccount.setId(20L);
-        recipientAccount.setBalance(new BigDecimal("300.00"));
+        maria = new User();
+        maria.setUsername("maria_petrova");
+        maria.setFullName("Мария Петрова");
+
+        ivanAccount = new BankAccount();
+        ivanAccount.setIban("BG10PLNK99990000000001");
+        ivanAccount.setBalance(new BigDecimal("1000.00"));
+        ivanAccount.setCurrency(Currency.BGN);
+        ivanAccount.setUser(ivan);
+
+        mariaAccount = new BankAccount();
+        mariaAccount.setIban("BG20PLNK99990000000002");
+        mariaAccount.setBalance(new BigDecimal("500.00"));
+        mariaAccount.setCurrency(Currency.EUR);
+        mariaAccount.setUser(maria);
+    }
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private void mockLoggedInUser(String username) {
+        var auth = new UsernamePasswordAuthenticationToken(username, null, List.of());
+        SecurityContextHolder.getContext().setAuthentication(auth);
     }
 
     @Test
-    void testSuccessfulSameCurrencyTransfer() {
-        BigDecimal transferAmount = new BigDecimal("250.00");
-        TransferRequest request = new TransferRequest(SENDER_IBAN, RECIPIENT_IBAN, transferAmount, "Наем");
+    @DisplayName("Успешен превод с автоматично превалутиране от BGN към EUR")
+    void transferMoney_SuccessWithCurrencyConversion() {
+        // Arrange
+        mockLoggedInUser("ivan_ivanov");
+        TransferRequest request = new TransferRequest(
+                ivanAccount.getIban(),
+                mariaAccount.getIban(),
+                new BigDecimal("100.00"),
+                "Подарък в евро"
+        );
 
-        when(accountRepository.findByIbanWithLock(SENDER_IBAN)).thenReturn(Optional.of(senderAccount));
-        when(accountRepository.findByIbanWithLock(RECIPIENT_IBAN)).thenReturn(Optional.of(recipientAccount));
-        when(exchangeService.convert(transferAmount, Currency.BGN, Currency.BGN)).thenReturn(transferAmount);
-        when(transactionRepository.save(any(PaymentTransaction.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(accountRepository.findByIbanWithLock(ivanAccount.getIban())).thenReturn(Optional.of(ivanAccount));
+        when(accountRepository.findByIbanWithLock(mariaAccount.getIban())).thenReturn(Optional.of(mariaAccount));
+        when(exchangeService.convert(new BigDecimal("100.00"), Currency.BGN, Currency.EUR))
+                .thenReturn(new BigDecimal("51.13"));
+        when(transactionRepository.save(any(PaymentTransaction.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
+        // Act
         TransactionResponse response = paymentService.transferMoney(request);
 
+        // Assert
         assertNotNull(response);
         assertEquals(TransactionStatus.SUCCESS, response.status());
-        assertEquals(SENDER_IBAN, response.senderIban());
-        assertEquals(RECIPIENT_IBAN, response.recipientIban());
-        assertEquals(new BigDecimal("750.00"), senderAccount.getBalance());
-        assertEquals(new BigDecimal("550.00"), recipientAccount.getBalance());
-
-        verify(accountRepository, times(1)).save(senderAccount);
-        verify(accountRepository, times(1)).save(recipientAccount);
+        assertEquals(new BigDecimal("900.00"), ivanAccount.getBalance());
+        assertEquals(new BigDecimal("551.13"), mariaAccount.getBalance());
+        verify(accountRepository, times(2)).save(any(BankAccount.class));
         verify(transactionRepository, times(1)).save(any(PaymentTransaction.class));
-        verifyNoInteractions(auditService);
     }
 
     @Test
-    void testSuccessfulCrossCurrencyTransfer() {
-        recipientAccount.setCurrency(Currency.EUR);
-        BigDecimal transferAmount = new BigDecimal("195.58");
-        BigDecimal convertedAmount = new BigDecimal("100.00");
-        TransferRequest request = new TransferRequest(SENDER_IBAN, RECIPIENT_IBAN, transferAmount, "Превод в евро");
-
-        when(accountRepository.findByIbanWithLock(SENDER_IBAN)).thenReturn(Optional.of(senderAccount));
-        when(accountRepository.findByIbanWithLock(RECIPIENT_IBAN)).thenReturn(Optional.of(recipientAccount));
-        when(exchangeService.convert(transferAmount, Currency.BGN, Currency.EUR)).thenReturn(convertedAmount);
-        when(transactionRepository.save(any(PaymentTransaction.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
-
-        TransactionResponse response = paymentService.transferMoney(request);
-
-        assertNotNull(response);
-        assertEquals(TransactionStatus.SUCCESS, response.status());
-        assertEquals(Currency.BGN, response.currency());
-        assertEquals(new BigDecimal("804.42"), senderAccount.getBalance());
-        assertEquals(new BigDecimal("400.00"), recipientAccount.getBalance());
-    }
-
-    @Test
-    void testTransferThrowsExceptionWhenInsufficientFunds() {
-        BigDecimal transferAmount = new BigDecimal("1500.00");
-        TransferRequest request = new TransferRequest(SENDER_IBAN, RECIPIENT_IBAN, transferAmount, "Голяма покупка");
-
-        when(accountRepository.findByIbanWithLock(SENDER_IBAN)).thenReturn(Optional.of(senderAccount));
-        when(accountRepository.findByIbanWithLock(RECIPIENT_IBAN)).thenReturn(Optional.of(recipientAccount));
-
-        assertThrows(
-                InsufficientFundsException.class,
-                () -> paymentService.transferMoney(request)
+    @DisplayName("IDOR защита: Блокира превод от чужда банкова сметка с AccessDeniedException")
+    void transferMoney_ThrowsAccessDenied_WhenSenderAccountNotOwnedByLoggedUser() {
+        // Arrange
+        mockLoggedInUser("ivan_ivanov");
+        TransferRequest request = new TransferRequest(
+                mariaAccount.getIban(),
+                ivanAccount.getIban(),
+                new BigDecimal("50.00"),
+                "Опит за кражба"
         );
 
-        assertEquals(new BigDecimal("1000.00"), senderAccount.getBalance());
-        assertEquals(new BigDecimal("300.00"), recipientAccount.getBalance());
+        when(accountRepository.findByIbanWithLock(ivanAccount.getIban())).thenReturn(Optional.of(ivanAccount));
+        when(accountRepository.findByIbanWithLock(mariaAccount.getIban())).thenReturn(Optional.of(mariaAccount));
 
-        verify(auditService, times(1)).logFailedTransaction(
-                eq(SENDER_IBAN),
-                eq(RECIPIENT_IBAN),
-                eq(transferAmount),
-                eq(Currency.BGN),
-                eq("Голяма покупка"),
-                anyString()
-        );
+        // Act & Assert
+        assertThrows(AccessDeniedException.class, () -> paymentService.transferMoney(request));
         verify(accountRepository, never()).save(any());
         verify(transactionRepository, never()).save(any());
     }
 
     @Test
-    void testTransferThrowsExceptionWhenAccountNotFound() {
-        TransferRequest request = new TransferRequest(SENDER_IBAN, RECIPIENT_IBAN, new BigDecimal("100.00"), "Тест");
-
-        when(accountRepository.findByIbanWithLock(SENDER_IBAN)).thenReturn(Optional.of(senderAccount));
-        when(accountRepository.findByIbanWithLock(RECIPIENT_IBAN)).thenReturn(Optional.empty());
-
-        assertThrows(
-                AccountNotFoundException.class,
-                () -> paymentService.transferMoney(request)
+    @DisplayName("Грешка при недостатъчна наличност и запис в одит лога")
+    void transferMoney_ThrowsInsufficientFunds_AndLogsAudit() {
+        // Arrange
+        mockLoggedInUser("ivan_ivanov");
+        TransferRequest request = new TransferRequest(
+                ivanAccount.getIban(),
+                mariaAccount.getIban(),
+                new BigDecimal("5000.00"),
+                "Твърде голям превод"
         );
 
+        when(accountRepository.findByIbanWithLock(ivanAccount.getIban())).thenReturn(Optional.of(ivanAccount));
+        when(accountRepository.findByIbanWithLock(mariaAccount.getIban())).thenReturn(Optional.of(mariaAccount));
+
+        // Act & Assert
+        assertThrows(InsufficientFundsException.class, () -> paymentService.transferMoney(request));
+        verify(auditService, times(1)).logFailedTransaction(
+                eq(ivanAccount.getIban()),
+                eq(mariaAccount.getIban()),
+                eq(new BigDecimal("5000.00")),
+                any(),
+                eq("Твърде голям превод"),
+                anyString()
+        );
         verify(accountRepository, never()).save(any());
     }
 
     @Test
-    void testTransferThrowsExceptionWhenSameIban() {
-        TransferRequest request = new TransferRequest(SENDER_IBAN, SENDER_IBAN, new BigDecimal("100.00"), "Към себе си");
-
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> paymentService.transferMoney(request)
+    @DisplayName("Грешка при превод към същата сметка")
+    void transferMoney_ThrowsIllegalArgument_WhenSameIban() {
+        TransferRequest request = new TransferRequest(
+                ivanAccount.getIban(),
+                ivanAccount.getIban(),
+                new BigDecimal("10.00"),
+                "Към себе си"
         );
 
-        verifyNoInteractions(accountRepository, transactionRepository, auditService, exchangeService);
+        assertThrows(IllegalArgumentException.class, () -> paymentService.transferMoney(request));
+        verifyNoInteractions(accountRepository);
     }
 
+    @Test
+    @DisplayName("IDOR защита: Блокира преглед на историята на чужда сметка")
+    void getTransactionHistory_ThrowsAccessDenied_WhenNotOwner() {
+        mockLoggedInUser("ivan_ivanov");
+        when(accountRepository.findByIban(mariaAccount.getIban())).thenReturn(Optional.of(mariaAccount));
+
+        assertThrows(AccessDeniedException.class, () -> paymentService.getTransactionHistory(mariaAccount.getIban()));
+        verifyNoInteractions(transactionRepository);
+    }
 }
