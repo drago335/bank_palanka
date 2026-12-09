@@ -14,6 +14,8 @@ import org.example.repository.PaymentTransactionRepository;
 import org.example.repository.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -59,8 +61,13 @@ public class PaymentService {
         BankAccount senderAccount = senderIban.equals(firstIban) ? firstAccount : secondAccount;
         BankAccount recipientAccount = recipientIban.equals(firstIban) ? firstAccount : secondAccount;
 
+        String currentUsername = SecurityContextHolder.getContext().getAuthentication().getName();
+        if (!senderAccount.getUser().getUsername().equals(currentUsername)) {
+            throw new AccessDeniedException("Нямате права да нареждате преводи от чужда банкова сметка!");
+        }
+
         if (senderAccount.getBalance().compareTo(amount) < 0){
-            String errorMsg = "Недостатъчна наличност по сметка " + secondIban + ". Наличен баланс: " +
+            String errorMsg = "Недостатъчна наличност по сметка " + senderIban + ". Наличен баланс: " +
                     senderAccount.getBalance() + " " + senderAccount.getCurrency();
             auditService.logFailedTransaction(
                     senderIban,
@@ -101,9 +108,14 @@ public class PaymentService {
     @Transactional(readOnly = true)
     public List<TransactionResponse> getTransactionHistory(String iban){
         String normalizedIban = iban.trim().toUpperCase();
-        if(!accountRepository.existsByIban(normalizedIban)){
-            throw new AccountNotFoundException("Банкова сметка с IBAN " + normalizedIban + " не беше намерена.");
+        BankAccount account = accountRepository.findByIban(normalizedIban)
+                .orElseThrow(() -> new AccountNotFoundException("Банкова сметка с IBAN " + normalizedIban + " не беше намерена."));
+
+        String currentUsername = SecurityContextHolder.getContext().getAuthentication().getName();
+        if (!account.getUser().getUsername().equals(currentUsername)) {
+            throw new AccessDeniedException("Нямате права да преглеждате историята на чужда банкова сметка!");
         }
+
         return transactionRepository.findAllBySenderIbanOrRecipientIbanOrderByTimestampDesc(normalizedIban, normalizedIban).stream()
                 .map(TransactionResponse::fromEntity)
                 .toList();
