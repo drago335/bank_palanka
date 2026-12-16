@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: bank_palanka_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bank_palanka
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: 8426
+    ports:
+      - "5432:5432"
+    volumes:
+      - bank_palanka_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d bank_palanka"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  bank_palanka_pgdata:
